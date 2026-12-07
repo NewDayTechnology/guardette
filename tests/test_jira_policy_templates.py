@@ -40,7 +40,21 @@ def test_jira_templates_extended_routes_are_opt_in(render_policy, kind):
 
     assert MVP_ROUTES[kind] < routes
     assert any(route.endswith("/rest/api/3/search/jql") for route in routes)
-    assert any(route.endswith("/rest/agile/1.0/board/{boardId}/issue") for route in routes)
+
+
+def test_jira_oauth2_extended_routes_leave_out_routes_span_does_not_use(render_policy):
+    _, _, routes = _render(render_policy, "jira_oauth2", include_extended_routes=True)
+
+    for unused in ("/api/3/search", "/board/{boardId}/issue", "/statuscategory/{id}"):
+        assert not any(route.endswith(unused) for route in routes), unused
+
+
+def test_jira_oauth2_leaves_out_users_search_on_an_unconfirmed_assumption(render_policy):
+    # ASSUMPTION (unconfirmed with Span): Span never calls users/search. If Span needs it, restore the
+    # route in the jira_oauth2 template and delete this test.
+    _, _, routes = _render(render_policy, "jira_oauth2", include_extended_routes=True)
+
+    assert not any(route.endswith("/users/search") for route in routes)
 
 
 def test_jira_basic_auth_extended_routes_include_dev_status(render_policy):
@@ -61,13 +75,7 @@ def test_jira_oauth2_extended_routes_include_dev_status_on_site_domain(render_po
 
 
 DEVELOPMENT_FIELD = "customfield_10000"
-ISSUE_ROUTE_SUFFIXES = (
-    "/issue/{issueIdOrKey}",
-    "/issue/{issueId:int}",
-    "/api/3/search",
-    "/search/jql",
-    "/board/{boardId}/issue",
-)
+ISSUE_ROUTE_SUFFIXES = ("/issue/{issueIdOrKey}", "/issue/{issueId:int}", "/search/jql")
 
 
 @pytest.mark.anyio
@@ -93,7 +101,7 @@ async def test_jira_oauth2_without_pr_links_blanks_development_field_and_drops_d
     issue_rules = [
         rule for source in policy.sources for rule in source.rules if rule.route.endswith(ISSUE_ROUTE_SUFFIXES)
     ]
-    assert len(issue_rules) == (5 if extended else 1)
+    assert len(issue_rules) == (3 if extended else 1)
     for rule in issue_rules:
         issue = {
             "key": "SA-1",
@@ -150,7 +158,7 @@ async def test_issue_routes_do_not_leak_versioned_representations(render_policy,
         for rule in source.rules
         if rule.route.endswith(("/issue/{issueIdOrKey}", "/api/3/search", "/search/jql", "/board/{boardId}/issue"))
     ]
-    assert len(issue_rules) == 4
+    assert len(issue_rules) == {"jira_basic_auth": 4, "jira_oauth2": 2}[kind]
 
     for rule in issue_rules:
         single = rule.route.endswith("/issue/{issueIdOrKey}")

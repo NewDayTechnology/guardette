@@ -68,39 +68,17 @@ sources:
 {%- endfor %}
             )
 {%- if config.include_extended_routes %}
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/search"
-        actions:
-        - kind: nullify
-          json_paths:
-          - $.issues[*].versionedRepresentations
-{%- if not include_pr_links %}
-          - $..{{ development_field_id }}
-{%- endif %}
-        - kind: presidio_anonymize
-          json_paths:
-          - $..summary
-          - $..description
-          - $.issues[*].fields.comment.comments[*].body
-          - $.issues[*].renderedFields.comment.comments[*].body
-          - $.issues[*].fields.worklog.worklogs[*].comment
-          - $.issues[*].renderedFields.worklog.worklogs[*].comment
-          - '$.issues[*].changelog.histories[*].items[*].fromString'
-          - '$.issues[*].changelog.histories[*].items[*].toString'
-          adf_paths:
-          - $.issues[*].fields.description
-          - $.issues[*].fields.comment.comments[*].body
-          - $.issues[*].fields.worklog.worklogs[*].comment
-        - kind: redact_regex
-          json_paths:
-          - $..*
-          regex_pattern: *jira_secret_regex
+      # Routes Span does not use are left out: the retired GET /rest/api/3/search (Atlassian
+      # CHANGE-2046; Span uses search/jql), board/{boardId}/issue and statuscategory/{id}.
+      #
+      # ASSUMPTION (unconfirmed): GET /rest/api/3/users/search is also left out, so the whole Jira user
+      # directory is not sent. Span's reply said "users/search: we don't use it", which we read as Span never
+      # calling the route. If that is wrong, Span's user refresh gets a 404. To fix it, add back:
+      #   - route: "GET /ex/jira/{cloudId}/rest/api/3/users/search"
       # Site discovery and granted-scope check when connecting.
       - route: "GET /oauth/token/accessible-resources"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/myself"
-      # --- Migration of removed GET /rest/api/3/search (Atlassian CHANGE-2046) ---
-      # Same response shape as the old search route (issues[*] wrapper). Actions
-      # mirror the search route above; changelog paths are harmless no-ops here
-      # because /search/jql does not return changelog.
+      # Issue search. Changelog paths are harmless no-ops here because /search/jql does not return changelog.
       - route: "GET /ex/jira/{cloudId}/rest/api/3/search/jql"
         actions:
         - kind: nullify
@@ -128,40 +106,12 @@ sources:
           - $..*
           regex_pattern: *jira_secret_regex
       - route: "GET /ex/jira/{cloudId}/rest/agile/1.0/board"
-      - route: "GET /ex/jira/{cloudId}/rest/agile/1.0/board/{boardId}/issue"
-        actions:
-        - kind: nullify
-          json_paths:
-          - $.issues[*].versionedRepresentations
-{%- if not include_pr_links %}
-          - $..{{ development_field_id }}
-{%- endif %}
-        - kind: presidio_anonymize
-          json_paths:
-          - $..summary
-          - $..description
-          - $.issues[*].fields.comment.comments[*].body
-          - $.issues[*].renderedFields.comment.comments[*].body
-          - $.issues[*].fields.worklog.worklogs[*].comment
-          - $.issues[*].renderedFields.worklog.worklogs[*].comment
-          - '$.issues[*].changelog.histories[*].items[*].fromString'
-          - '$.issues[*].changelog.histories[*].items[*].toString'
-          adf_paths:
-          - $.issues[*].fields.description
-          - $.issues[*].fields.comment.comments[*].body
-          - $.issues[*].fields.worklog.worklogs[*].comment
-        - kind: redact_regex
-          json_paths:
-          - $..*
-          regex_pattern: *jira_secret_regex
       - route: "GET /ex/jira/{cloudId}/rest/agile/1.0/board/{boardId}/sprint"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/users/search"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/project/search"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/project/{projectKey}/version"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/field"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/status"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/statuscategory"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/statuscategory/{id}"
       # Fallback for issues returned without their project; requested with fields=project.
       # Numeric ids only. The issue/{issueIdOrKey} route above matches first; this rule keeps
       # Span's nullify list and uses the same Presidio and secret regex as the other routes.

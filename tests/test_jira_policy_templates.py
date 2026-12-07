@@ -60,6 +60,66 @@ def test_jira_oauth2_extended_routes_include_dev_status_on_site_domain(render_po
     assert "GET /ex/jira/{cloudId}/rest/api/3/issuetype" in routes
 
 
+DEVELOPMENT_FIELD = "customfield_10000"
+ISSUE_ROUTE_SUFFIXES = (
+    "/issue/{issueIdOrKey}",
+    "/issue/{issueId:int}",
+    "/api/3/search",
+    "/search/jql",
+    "/board/{boardId}/issue",
+)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("extended", [False, True])
+async def test_jira_oauth2_without_pr_links_blanks_development_field_and_drops_dev_status(
+    render_policy, action_context, monkeypatch, extended
+):
+    monkeypatch.setattr(
+        "guardette.default_actions.presidio_anonymize.get_shared_client",
+        lambda _config: httpx.AsyncClient(transport=httpx.MockTransport(_presidio_no_entities)),
+    )
+    data, policy, routes = _render(
+        render_policy,
+        "jira_oauth2",
+        include_extended_routes=extended,
+        include_pr_links=False,
+        development_field_id=DEVELOPMENT_FIELD,
+    )
+
+    assert [source["host"] for source in data["sources"]] == ["api.atlassian.com"]
+    assert not any("dev-status" in route for route in routes)
+
+    issue_rules = [
+        rule for source in policy.sources for rule in source.rules if rule.route.endswith(ISSUE_ROUTE_SUFFIXES)
+    ]
+    assert len(issue_rules) == (5 if extended else 1)
+    for rule in issue_rules:
+        issue = {
+            "key": "SA-1",
+            "fields": {"summary": "ok", DEVELOPMENT_FIELD: "{pullrequest={state=MERGED, stateCount=1}}"},
+        }
+        single = rule.route.endswith(("/issue/{issueIdOrKey}", "/issue/{issueId:int}"))
+        action_context.response.json_data = issue if single else {"issues": [issue]}
+        for action in rule.actions:
+            await action.response(action_context)
+
+        body = action_context.response.json_data
+        fields = (body if single else body["issues"][0])["fields"]
+        assert fields[DEVELOPMENT_FIELD] is None, rule.route
+        assert fields["summary"] == "ok", rule.route
+
+
+@pytest.mark.parametrize(
+    "config", [{}, {"development_field_id": "Development"}, {"development_field_id": "customfield_"}]
+)
+def test_jira_oauth2_without_pr_links_requires_a_development_field_id(render_policy, config):
+    with pytest.raises(ValueError, match="development_field_id"):
+        render_policy(
+            "jira_oauth2", jira_domain=JIRA_DOMAIN, include_extended_routes=True, include_pr_links=False, **config
+        )
+
+
 def _presidio_no_entities(request):
     if request.url.path == "/analyze":
         return httpx.Response(200, json=[])

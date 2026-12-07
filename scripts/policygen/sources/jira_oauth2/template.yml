@@ -1,3 +1,11 @@
+{#- include_pr_links (default true): set to false to stop serving PR links. Every issue route then nulls
+    development_field_id (the site's "Development" custom field) and the dev-status source is left out.
+    Span only calls dev-status for issues whose Development field shows something, so it never calls it. #}
+{%- set include_pr_links = config.include_pr_links | default(true) %}
+{%- set development_field_id = config.development_field_id | default("") | string %}
+{%- if not include_pr_links and not (development_field_id.startswith("customfield_") and development_field_id[12:].isdigit()) %}
+{{- raise_error("jira_oauth2: include_pr_links is false, so development_field_id must be the Development field's ID, for example customfield_10000") }}
+{%- endif %}
 sources:
   - host: api.atlassian.com
     auth: oauth2_client_credentials:jira
@@ -11,6 +19,9 @@ sources:
         - kind: nullify
           json_paths:
           - $.versionedRepresentations
+{%- if not include_pr_links %}
+          - $..{{ development_field_id }}
+{%- endif %}
         - kind: presidio_anonymize
           json_paths:
           - $..summary
@@ -62,6 +73,9 @@ sources:
         - kind: nullify
           json_paths:
           - $.issues[*].versionedRepresentations
+{%- if not include_pr_links %}
+          - $..{{ development_field_id }}
+{%- endif %}
         - kind: presidio_anonymize
           json_paths:
           - $..summary
@@ -92,6 +106,9 @@ sources:
         - kind: nullify
           json_paths:
           - $.issues[*].versionedRepresentations
+{%- if not include_pr_links %}
+          - $..{{ development_field_id }}
+{%- endif %}
         - kind: presidio_anonymize
           json_paths:
           - $..summary
@@ -116,6 +133,9 @@ sources:
         - kind: nullify
           json_paths:
           - $.issues[*].versionedRepresentations
+{%- if not include_pr_links %}
+          - $..{{ development_field_id }}
+{%- endif %}
         - kind: presidio_anonymize
           json_paths:
           - $..summary
@@ -155,6 +175,9 @@ sources:
           - $.renderedFields
           - $.versionedRepresentations
           - $..description
+{%- if not include_pr_links %}
+          - $..{{ development_field_id }}
+{%- endif %}
         - kind: presidio_anonymize
           json_paths:
           - $..summary
@@ -178,10 +201,12 @@ sources:
           json_paths:
           - $..*
           regex_pattern: *jira_secret_regex
+{%- if include_pr_links %}
   - host: {{ config.jira_domain }}
     auth: basic_auth:jira
     rules:
       # Only available on the tenant domain, even with an OAuth2 service account -
       # not exposed through the api.atlassian.com gateway.
       - route: "GET /rest/dev-status/1.0/issue/detail"
+{%- endif %}
 {%- endif %}

@@ -18,10 +18,16 @@ class Config(BaseModel):
     sources: list[Source]
 
 
+def _raise_error(message: str):
+    """Let a template stop generation when its config is invalid."""
+    raise ValueError(message)
+
+
 def generate(config: Config):
     searchpath = Path(__file__).parent / "sources"
     # YAML output is not HTML; autoescaping would change policy values.
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(searchpath=searchpath), autoescape=False)  # noqa: S701
+    env.globals["raise_error"] = _raise_error
 
     def represent_ordereddict(dumper, data):
         return dumper.represent_mapping("tag:yaml.org,2002:map", data.items())

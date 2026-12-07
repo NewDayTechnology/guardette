@@ -65,7 +65,7 @@ Or using Docker Compose:
 docker compose up
 ```
 
-See `docker-compose.yml` for a complete example with all configuration options.
+See `docker-compose.yml` for the deployed stack: Guardette with the Presidio Analyzer and Anonymizer. `docker compose up` also applies `compose.override.yml`, which builds the image locally, mounts `.guardette/policy.yml` and passes any other settings from `.env`.
 
 To publish a Linux AMD64 image to Azure Container Registry from a Mac or Linux,
 generate `.guardette/policy.yml` first, then run:
@@ -106,8 +106,10 @@ poetry run uvicorn main:app --reload
 ### Verify it works
 
 ```
-curl -H "Authorization: secret" -H "X-Guardette-Host: hacker-news.firebaseio.com" "http://localhost:8000/v0/item/8863.json?print=pretty"
+curl -H "Authorization: <CLIENT_SECRET>" -H "X-Guardette-Host: hacker-news.firebaseio.com" "http://localhost:8000/v0/item/8863.json?print=pretty"
 ```
+
+Replace `<CLIENT_SECRET>` with the value of `CLIENT_SECRET`. This route needs the `test_hacker_news` source in your policy.
 
 ### Environment Variables
 
@@ -116,7 +118,8 @@ curl -H "Authorization: secret" -H "X-Guardette-Host: hacker-news.firebaseio.com
 | `CLIENT_SECRET` | Yes | - | Secret for authenticating requests to Guardette |
 | `GUARDETTE_POLICY_PATH` | Yes | `/app/config/policy.yml` (Docker) / `.guardette/policy.yml` (local via `.env`) | Path to policy YAML file |
 | `SECRET_MANAGER` | No | `default` | Secret manager backend (`default` or `aws_secret_manager`) |
-| `PROXY_CLIENT_TIMEOUT_SECS` | No | `60` | Proxy request timeout in seconds |
+| `PROXY_CLIENT_TIMEOUT_SECS` | No | `60` | Upstream request timeout in seconds. A timeout returns `504`; other upstream request errors, such as a failed connection, return `502` |
+| `GUARDETTE_META_ENABLED` | No | `false` | Set to `true`, `1`, `yes` or `on` to enable `GET /_guardette/meta`, which returns the Guardette version and the whole policy to callers with the client secret. When disabled, requests with the client secret get `404` |
 | `SECRET_MANAGER_CACHE_TTL_SECS` | No | `120` | Secret cache TTL in seconds |
 | `PSEUDONYMIZE_ALGORITHM` | No | `sha256` | Pseudonymization algorithm: `sha256` (legacy) or `hmac-sha256` |
 | `PSEUDONYMIZE_SALT` | Conditional | `""` | Non-empty secret input for legacy `sha256`; new deployments should use at least 32 random bytes |
@@ -168,7 +171,7 @@ See [terraform/aws/README.md](terraform/aws/README.md) for full deployment instr
 
 ## Authentication Configuration
 
-Guardette supports multiple authentication handlers (`basic_auth`, `bearer_token`, `gcp_service_account`, `oauth2_client_credentials`) defined in the `guardette/default_auth/` directory. When a policy specifies an auth handler, Guardette looks up the required credentials via environment variables.
+Guardette supports multiple authentication handlers (`basic_auth`, `bearer_token`, `gcp_service_account`, `oauth2_client_credentials`) defined in the `src/guardette/default_auth/` directory. When a policy specifies an auth handler, Guardette looks up the required credentials via environment variables.
 
 ### Naming Convention
 
@@ -236,7 +239,7 @@ aws secretsmanager create-secret --name AUTH_BASIC_AUTH_JIRA_USERNAME --secret-s
 aws secretsmanager create-secret --name AUTH_BASIC_AUTH_JIRA_PASSWORD --secret-string "your_jira_password"
 ```
 
-For Lambda deployments, pass the ARNs via Terraform:
+For Lambda deployments, pass the ARNs via Terraform. The module's `environment_vars` variable currently accepts only `SECRET_MANAGER`, `CLIENT_SECRET`, `PSEUDONYMIZE_SALT` and `PSEUDONYMIZE_EMAIL_DOMAINS_ALLOWLIST`. Any other key, including `AUTH_*` credentials, `PSEUDONYMIZE_ALGORITHM` and `HMAC_KEY`, fails validation until it is added to the list in `terraform/aws/variables.tf`.
 
 ```hcl
 variable "environment_vars" {
@@ -245,8 +248,6 @@ variable "environment_vars" {
     CLIENT_SECRET                        = "arn:aws:secretsmanager:us-west-2:123456789012:secret:CLIENT_SECRET"
     PSEUDONYMIZE_SALT                    = "arn:aws:secretsmanager:us-west-2:123456789012:secret:SALT_SECRET"
     PSEUDONYMIZE_EMAIL_DOMAINS_ALLOWLIST = "example.com"
-    AUTH_BASIC_AUTH_JIRA_USERNAME        = "arn:aws:secretsmanager:us-west-2:123456789012:secret:JIRA_USERNAME"
-    AUTH_BASIC_AUTH_JIRA_PASSWORD        = "arn:aws:secretsmanager:us-west-2:123456789012:secret:JIRA_PASSWORD"
   }
 }
 ```
@@ -262,9 +263,10 @@ Guardette uses a policy file (`.guardette/policy.yml`) to determine how to handl
 
 **Sample Policy Template**
 
-Here's an example of a policy template for a Google Workspace Calendar source:
+Here's a simplified example of a policy template for a Google Workspace Calendar source (the full version is `scripts/policygen/sources/google_workspace_calendar/template.yml`):
 
 ```yaml
+source:
   host: www.googleapis.com
   auth: gcp_service_account
   rules:

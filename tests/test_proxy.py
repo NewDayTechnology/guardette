@@ -166,21 +166,55 @@ def test_proxy_timeout(mock_get, mock_match, mock_transform_request, mock_secret
             "Authorization": test_client_secret,
         },
     )
-    assert response.status_code == 500, response.text
+    assert response.status_code == 504, response.text
+    assert response.json()["error"]["message"] == "Gateway Timeout"
     assert response.json()["error"]["source"] == "proxy"
     assert "details" not in response.json()["error"]
     assert response.headers.get(PROXY_ERROR_HEADER) == "proxy"
 
 
+@patch("httpx.AsyncClient.get", side_effect=httpx.ConnectError("connection refused by 10.0.0.5"))
+@patch("guardette.matching.Matcher.match", return_value=mock_http_bin_match())
+@patch("guardette.proxy.ProxyTransformer.transform_request", return_value=mock_transform_404_request())
+@patch("guardette.secrets.ConfigSecretsManager.get", side_effect=get_secret)
+def test_upstream_connection_error_returns_bad_gateway(mock_get, mock_match, mock_transform_request, mock_secrets_get):
+    response = client.get(
+        "/some/path",
+        headers={
+            PROXY_HOST_HEADER: "httpbin.org",
+            "Authorization": test_client_secret,
+        },
+    )
+    assert response.status_code == 502, response.text
+    assert response.json()["error"]["message"] == "Bad Gateway"
+    assert response.json()["error"]["source"] == "proxy"
+    assert "10.0.0.5" not in response.text
+    assert response.headers.get(PROXY_ERROR_HEADER) == "proxy"
+
+
 @patch("guardette.secrets.ConfigSecretsManager.get", side_effect=get_secret)
 def test_meta_route(mock_get):
-    response = client.get("/_guardette/meta", headers={"Authorization": test_client_secret})
+    with patch.object(guardette.config, "GUARDETTE_META_ENABLED", True):
+        response = client.get("/_guardette/meta", headers={"Authorization": test_client_secret})
     assert response.status_code == 200, response.text
     data = response.json()
 
     # Verify that the response contains the expected keys
     assert "version" in data, "Response should contain 'version'"
     assert "policy" in data, "Response should contain 'policy'"
+
+
+@patch("guardette.secrets.ConfigSecretsManager.get", side_effect=get_secret)
+def test_meta_route_is_disabled_by_default(mock_get):
+    assert guardette.config.GUARDETTE_META_ENABLED is False
+
+    with patch("httpx.AsyncClient.get") as upstream_get:
+        response = client.get("/_guardette/meta", headers={"Authorization": test_client_secret})
+
+    assert response.status_code == 404
+    assert response.json()["error"]["message"] == "Not Found"
+    assert "policy" not in response.text
+    upstream_get.assert_not_called()
 
 
 @patch("guardette.secrets.ConfigSecretsManager.get", side_effect=get_secret)
@@ -282,7 +316,7 @@ def test_upstream_timeout_records_metric(metrics_client, capsys):
 
     events = metric_events(capsys.readouterr().out, "guardette_upstream_requests_total")
 
-    assert response.status_code == 500
+    assert response.status_code == 504
     assert len(events) == 1
     assert events[0]["value"] == 1
     assert events[0]["outcome"] == "timeout"
@@ -350,5 +384,98 @@ def test_non_json_upstream_response_is_blocked(mock_get, mock_match, mock_transf
         },
     )
     assert response.status_code == 500
+    assert response.json()["error"]["source"] == "proxy"
+    assert response.headers.get(PROXY_ERROR_HEADER) == "proxy"
+
+
+def _get_through_hacker_news_route(upstream_response: httpx.Response):
+    with (
+        patch("httpx.AsyncClient.get", return_value=upstream_response),
+        patch("guardette.secrets.ConfigSecretsManager.get", side_effect=get_secret),
+    ):
+        return client.get(
+            "/v0/item/8863.json",
+            headers={
+                PROXY_HOST_HEADER: "hacker-news.firebaseio.com",
+                "Authorization": test_client_secret,
+            },
+        )
+
+
+def test_non_json_rate_limit_passes_status_and_back_off_headers():
+    response = _get_through_hacker_news_route(
+        httpx.Response(
+            status_code=429,
+            headers={
+                "Retry-After": "30",
+                "X-RateLimit-Remaining": "0",
+                "RateLimit-Reason": "jira-burst-based",
+                "Beta-RateLimit": '"global-app-quota";r=0;t=50',
+                "Beta-Retry-After": "50",
+                "Set-Cookie": "session=abc",
+                "X-Upstream-Internal": "value",
+            },
+            content=b"",
+        )
+    )
+
+    assert response.status_code == 429
+    assert response.headers.get("retry-after") == "30"
+    assert response.headers.get("x-ratelimit-remaining") == "0"
+    assert response.headers.get("ratelimit-reason") == "jira-burst-based"
+    assert response.headers.get("beta-ratelimit") == '"global-app-quota";r=0;t=50'
+    assert response.headers.get("beta-retry-after") == "50"
+    assert "set-cookie" not in response.headers
+    assert "x-upstream-internal" not in response.headers
+    assert response.headers.get(PROXY_ERROR_HEADER) == "upstream"
+    assert response.json()["error"]["source"] == "upstream"
+
+
+def test_non_json_upstream_error_body_is_not_forwarded():
+    response = _get_through_hacker_news_route(
+        httpx.Response(
+            status_code=503,
+            headers={"content-type": "text/html", "Retry-After": "120"},
+            content=b"<html><body>Maintenance for jane@example.com</body></html>",
+        )
+    )
+
+    assert response.status_code == 503
+    assert response.headers.get("retry-after") == "120"
+    assert "jane@example.com" not in response.text
+    assert "html" not in response.text
+    assert response.json()["error"]["source"] == "upstream"
+
+
+def test_empty_upstream_success_passes_through():
+    response = _get_through_hacker_news_route(httpx.Response(status_code=204))
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert PROXY_ERROR_HEADER not in response.headers
+
+
+def test_json_upstream_error_is_still_redacted():
+    response = _get_through_hacker_news_route(
+        httpx.Response(status_code=429, headers={"Retry-After": "30"}, json={"title": "sensitive title"})
+    )
+
+    assert response.status_code == 429
+    assert response.headers.get("retry-after") == "30"
+    assert response.json()["title"] == guardette.config.REDACT_TOKEN
+    assert PROXY_ERROR_HEADER not in response.headers
+
+
+def test_non_json_upstream_success_is_still_blocked():
+    response = _get_through_hacker_news_route(
+        httpx.Response(
+            status_code=200,
+            headers={"content-type": "text/html"},
+            content=b"<html><body>sensitive title</body></html>",
+        )
+    )
+
+    assert response.status_code == 500
+    assert "sensitive title" not in response.text
     assert response.json()["error"]["source"] == "proxy"
     assert response.headers.get(PROXY_ERROR_HEADER) == "proxy"

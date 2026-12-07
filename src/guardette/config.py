@@ -6,6 +6,7 @@ from guardette.exceptions import ConfigurationException
 
 _PSEUDONYMIZE_ALGORITHMS = frozenset({"sha256", "hmac-sha256"})
 _ENTITY_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
 class ConfigManager:
@@ -18,6 +19,9 @@ class ConfigManager:
         self.CLIENT_SECRET: str = os.environ.get("CLIENT_SECRET", "")
         self.SECRET_MANAGER: str = os.environ.get("SECRET_MANAGER", "default")
         self.PROXY_CLIENT_TIMEOUT_SECS: int = int(os.environ.get("PROXY_CLIENT_TIMEOUT_SECS", "60"))
+        self.GUARDETTE_META_ENABLED: bool = (
+            os.environ.get("GUARDETTE_META_ENABLED", "false").strip().lower() in _TRUE_VALUES
+        )
         self.SECRET_MANAGER_CACHE_TTL_SECS: int = int(os.environ.get("SECRET_MANAGER_CACHE_TTL_SECS", "120"))
         self.PRESIDIO_ANALYZER_URL: str = os.environ.get("PRESIDIO_ANALYZER_URL", "http://localhost:5002").rstrip("/")
         self.PRESIDIO_ANONYMIZER_URL: str = os.environ.get("PRESIDIO_ANONYMIZER_URL", "http://localhost:5001").rstrip(

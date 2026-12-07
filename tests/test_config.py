@@ -67,6 +67,20 @@ def test_config_manager_presidio_defaults(monkeypatch):
     assert config.PRESIDIO_MAX_CONCURRENCY == 8
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, False), ("false", False), ("0", False), ("true", True), (" TRUE ", True), ("1", True), ("yes", True)],
+)
+def test_config_manager_meta_endpoint_setting(monkeypatch, value, expected):
+    monkeypatch.setenv("CLIENT_SECRET", "client-secret")
+    if value is None:
+        monkeypatch.delenv("GUARDETTE_META_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("GUARDETTE_META_ENABLED", value)
+
+    assert ConfigManager().GUARDETTE_META_ENABLED is expected
+
+
 def test_config_manager_rejects_invalid_pseudonymize_algorithm(monkeypatch):
     monkeypatch.setenv("CLIENT_SECRET", "client-secret")
     monkeypatch.setenv("PSEUDONYMIZE_ALGORITHM", "sometimes")

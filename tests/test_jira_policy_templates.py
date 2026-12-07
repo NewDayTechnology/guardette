@@ -49,11 +49,13 @@ def test_jira_basic_auth_extended_routes_include_dev_status(render_policy):
     assert "GET /rest/dev-status/1.0/issue/detail" in routes
 
 
-def test_jira_oauth2_extended_routes_use_only_oauth2(render_policy):
+def test_jira_oauth2_extended_routes_include_dev_status_on_site_domain(render_policy):
     data, _, routes = _render(render_policy, "jira_oauth2", include_extended_routes=True)
 
-    assert {source["auth"] for source in data["sources"]} == {"oauth2_client_credentials:jira"}
-    assert {source["host"] for source in data["sources"]} == {"api.atlassian.com"}
+    sources = {source["host"]: source for source in data["sources"]}
+    assert sources["api.atlassian.com"]["auth"] == "oauth2_client_credentials:jira"
+    assert sources[JIRA_DOMAIN]["auth"] == "basic_auth:jira"
+    assert [rule["route"] for rule in sources[JIRA_DOMAIN]["rules"]] == ["GET /rest/dev-status/1.0/issue/detail"]
     assert "GET /ex/jira/{cloudId}/rest/api/3/issue/{issueIdOrKey}/remotelink" in routes
     assert "GET /ex/jira/{cloudId}/rest/api/3/issuetype" in routes
 

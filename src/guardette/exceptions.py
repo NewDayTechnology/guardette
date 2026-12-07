@@ -30,5 +30,9 @@ class ProxyClientTimeoutException(GuardetteException):
     pass
 
 
+class UpstreamRequestException(GuardetteException):
+    pass
+
+
 class TransformationException(GuardetteException):
     pass

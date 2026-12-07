@@ -7,7 +7,7 @@ from secrets import compare_digest
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import URL, MutableHeaders
 
 from guardette.actions import ActionContext, action_registry
@@ -24,6 +24,7 @@ from guardette.exceptions import (
     MatchNotFoundException,
     ProxyClientTimeoutException,
     TransformationException,
+    UpstreamRequestException,
 )
 from guardette.matching import Matcher, SourceMatcherResult
 from guardette.observability import configure_observability
@@ -56,6 +57,21 @@ STRIP_RESPONSE_HEADERS = {
     "transfer-encoding",
 }
 
+# Only back-off and rate-limit signals are forwarded when an upstream body cannot be redacted.
+NON_JSON_PASSTHROUGH_HEADERS = {
+    "retry-after",
+    "x-ratelimit-limit",
+    "x-ratelimit-remaining",
+    "x-ratelimit-reset",
+    "x-ratelimit-nearlimit",
+    "ratelimit",
+    "ratelimit-policy",
+    "ratelimit-reason",
+    "beta-ratelimit",
+    "beta-ratelimit-policy",
+    "beta-retry-after",
+}
+
 
 logger = logging.getLogger("guardette")
 
@@ -65,6 +81,8 @@ _EXCEPTION_RESPONSES: dict[type[GuardetteException], tuple[int, str, str]] = {
     # exception class -> (status_code, response_message, log_message)
     AuthException: (401, "Unauthorized", "Authentication failed"),
     MatchNotFoundException: (404, "Not Found", "No matching route found"),
+    ProxyClientTimeoutException: (504, "Gateway Timeout", "Upstream request timed out"),
+    UpstreamRequestException: (502, "Bad Gateway", "Upstream request failed"),
 }
 
 
@@ -185,6 +203,9 @@ class Guardette:
     @guardette_route()
     async def _meta_route(self, request: Request):
         await self._validate_client_secret(request)
+        # Off by default: the response contains the whole policy, which shows what is and is not redacted.
+        if not self.config.GUARDETTE_META_ENABLED:
+            raise MatchNotFoundException("Meta endpoint is disabled.")
 
         return JSONResponse(
             content={
@@ -195,7 +216,7 @@ class Guardette:
         )
 
     @guardette_route()
-    async def _proxy_route(self, request: Request):  # noqa: PLR0912
+    async def _proxy_route(self, request: Request):  # noqa: PLR0912, PLR0915
         await self._validate_client_secret(request)
 
         target_host = request.headers.get(PROXY_HOST_HEADER)
@@ -268,12 +289,16 @@ class Guardette:
             except httpx.TimeoutException as e:
                 _record_upstream(request, "timeout", None)
                 raise ProxyClientTimeoutException(f"Request timed out: {e!s}") from e
-            except httpx.HTTPError:
+            except httpx.HTTPError as e:
                 _record_upstream(request, "error", None)
-                raise
+                raise UpstreamRequestException(f"Upstream request failed: {e!s}") from e
             else:
                 outcome = "success" if response.status_code < 500 else "error"
                 _record_upstream(request, outcome, response.status_code)
+
+        passthrough = _non_json_upstream_response(request.state.correlation_id, response)
+        if passthrough is not None:
+            return passthrough
 
         try:
             proxy_response = await proxy_transformer.transform_response(request, response)
@@ -346,6 +371,43 @@ def _record_auth_failure(request: Request, failure_class: str = "client") -> Non
     observability = getattr(request.app.state, "observability", None)
     if observability is not None:
         observability.metrics.record_auth_failure(failure_class)
+
+
+def _non_json_upstream_response(correlation_id: str, upstream: httpx.Response) -> Response | None:
+    """Pass through the status of an upstream response that has no JSON body to redact, never the body itself.
+
+    Returns None for responses that should go through the normal redaction path. A successful response
+    with a non-JSON body is left to that path, which blocks it.
+    """
+    if upstream.content:
+        if upstream.status_code < 400:
+            return None
+        try:
+            upstream.json()
+        except ValueError:
+            pass
+        else:
+            return None
+
+    headers = {k: v for k, v in upstream.headers.items() if k.lower() in NON_JSON_PASSTHROUGH_HEADERS}
+    if upstream.status_code < 400:
+        return Response(status_code=upstream.status_code, headers=headers)
+
+    logger.warning(
+        "Upstream returned a non-JSON error response",
+        extra={"correlation_id": correlation_id, "status_code": upstream.status_code},
+    )
+    return JSONResponse(
+        status_code=upstream.status_code,
+        content={
+            "error": {
+                "message": "Upstream error",
+                "source": "upstream",
+                "correlation_id": correlation_id,
+            }
+        },
+        headers={**headers, PROXY_ERROR_HEADER: "upstream"},
+    )
 
 
 def _record_upstream(request: Request, outcome: str, status_code: int | None) -> None:

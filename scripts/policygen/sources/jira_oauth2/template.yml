@@ -178,6 +178,10 @@ sources:
           json_paths:
           - $..*
           regex_pattern: *jira_secret_regex
-      # /rest/dev-status/1.0/issue/detail is intentionally not exposed: it is only served on the
-      # tenant domain (not the api.atlassian.com gateway) and would require Basic auth.
+  - host: {{ config.jira_domain }}
+    auth: basic_auth:jira
+    rules:
+      # Only available on the tenant domain, even with an OAuth2 service account -
+      # not exposed through the api.atlassian.com gateway.
+      - route: "GET /rest/dev-status/1.0/issue/detail"
 {%- endif %}

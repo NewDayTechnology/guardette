@@ -6,6 +6,64 @@
 {%- if not include_pr_links and not (development_field_id.startswith("customfield_") and development_field_id[12:].isdigit()) %}
 {{- raise_error("jira_oauth2: include_pr_links is false, so development_field_id must be the Development field's ID, for example customfield_10000") }}
 {%- endif %}
+{#- Optional content rules, all off by default:
+    changelog_text_field_ids: list of field IDs whose changelog text (fromString, toString) is kept, for example
+      ["status", "customfield_10000"]. Every other changelog item has its text nulled, including items with no fieldId.
+    remove_comments, remove_worklogs: null issue comments or worklogs.
+    remove_sprint_goals, remove_project_descriptions, remove_version_descriptions: null that free text.
+    remove_unused_user_fields: remove avatarUrls, accountType, timeZone and locale wherever they appear. #}
+{%- set changelog_text_field_ids = config.changelog_text_field_ids | default(none) %}
+{%- set remove_comments = config.remove_comments | default(false) %}
+{%- set remove_worklogs = config.remove_worklogs | default(false) %}
+{%- set remove_sprint_goals = config.remove_sprint_goals | default(false) %}
+{%- set remove_project_descriptions = config.remove_project_descriptions | default(false) %}
+{%- set remove_version_descriptions = config.remove_version_descriptions | default(false) %}
+{%- set remove_unused_user_fields = config.remove_unused_user_fields | default(false) %}
+{%- if changelog_text_field_ids is not none %}
+{%- if changelog_text_field_ids is string or changelog_text_field_ids is not iterable or changelog_text_field_ids | length == 0 %}
+{{- raise_error("jira_oauth2: changelog_text_field_ids must be a non-empty list of field IDs, for example [\"status\", \"customfield_10000\"]") }}
+{%- endif %}
+{%- for field_id in changelog_text_field_ids %}
+{%- if field_id is not string or not field_id.replace("_", "").isalnum() %}
+{{- raise_error("jira_oauth2: changelog_text_field_ids contains an invalid field ID: " ~ field_id) }}
+{%- endif %}
+{%- endfor %}
+{%- endif %}
+{%- macro issue_content_nullify(prefix) %}
+{%- if not include_pr_links %}
+          - $..{{ development_field_id }}
+{%- endif %}
+{%- if remove_comments %}
+          - {{ prefix }}.fields.comment
+          - {{ prefix }}.renderedFields.comment
+{%- endif %}
+{%- if remove_worklogs %}
+          - {{ prefix }}.fields.worklog
+          - {{ prefix }}.renderedFields.worklog
+{%- endif %}
+{%- endmacro %}
+{%- macro changelog_text_rule(items_path) %}
+{%- if changelog_text_field_ids %}
+        - kind: nullify_unless
+          json_paths:
+          - {{ items_path }}
+          match_key: fieldId
+          allowed: {{ changelog_text_field_ids | tojson }}
+          keys:
+          - fromString
+          - toString
+{%- endif %}
+{%- endmacro %}
+{%- macro unused_user_fields_rule() %}
+{%- if remove_unused_user_fields %}
+        - kind: remove
+          json_paths:
+          - $..avatarUrls
+          - $..accountType
+          - $..timeZone
+          - $..locale
+{%- endif %}
+{%- endmacro %}
 sources:
   - host: api.atlassian.com
     auth: oauth2_client_credentials:jira
@@ -19,9 +77,9 @@ sources:
         - kind: nullify
           json_paths:
           - $.versionedRepresentations
-{%- if not include_pr_links %}
-          - $..{{ development_field_id }}
-{%- endif %}
+{{- issue_content_nullify("$") }}
+{{- changelog_text_rule("$.changelog.histories[*].items[*]") }}
+{{- unused_user_fields_rule() }}
         - kind: presidio_anonymize
           json_paths:
           - $..summary
@@ -30,8 +88,10 @@ sources:
           - $.renderedFields.comment.comments[*].body
           - $.fields.worklog.worklogs[*].comment
           - $.renderedFields.worklog.worklogs[*].comment
+{%- if not changelog_text_field_ids %}
           - '$.changelog.histories[*].items[*].fromString'
           - '$.changelog.histories[*].items[*].toString'
+{%- endif %}
           adf_paths:
           - $.fields.description
           - $.fields.comment.comments[*].body
@@ -78,15 +138,19 @@ sources:
       # Site discovery and granted-scope check when connecting.
       - route: "GET /oauth/token/accessible-resources"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/myself"
-      # Issue search. Changelog paths are harmless no-ops here because /search/jql does not return changelog.
+{%- if remove_unused_user_fields %}
+        actions:
+{{- unused_user_fields_rule() }}
+{%- endif %}
+      # Issue search.
       - route: "GET /ex/jira/{cloudId}/rest/api/3/search/jql"
         actions:
         - kind: nullify
           json_paths:
           - $.issues[*].versionedRepresentations
-{%- if not include_pr_links %}
-          - $..{{ development_field_id }}
-{%- endif %}
+{{- issue_content_nullify("$.issues[*]") }}
+{{- changelog_text_rule("$.issues[*].changelog.histories[*].items[*]") }}
+{{- unused_user_fields_rule() }}
         - kind: presidio_anonymize
           json_paths:
           - $..summary
@@ -95,8 +159,10 @@ sources:
           - $.issues[*].renderedFields.comment.comments[*].body
           - $.issues[*].fields.worklog.worklogs[*].comment
           - $.issues[*].renderedFields.worklog.worklogs[*].comment
+{%- if not changelog_text_field_ids %}
           - '$.issues[*].changelog.histories[*].items[*].fromString'
           - '$.issues[*].changelog.histories[*].items[*].toString'
+{%- endif %}
           adf_paths:
           - $.issues[*].fields.description
           - $.issues[*].fields.comment.comments[*].body
@@ -107,8 +173,29 @@ sources:
           regex_pattern: *jira_secret_regex
       - route: "GET /ex/jira/{cloudId}/rest/agile/1.0/board"
       - route: "GET /ex/jira/{cloudId}/rest/agile/1.0/board/{boardId}/sprint"
+{%- if remove_sprint_goals %}
+        actions:
+        - kind: nullify
+          json_paths:
+          - $.values[*].goal
+{%- endif %}
       - route: "GET /ex/jira/{cloudId}/rest/api/3/project/search"
+{%- if remove_project_descriptions or remove_unused_user_fields %}
+        actions:
+{%- if remove_project_descriptions %}
+        - kind: nullify
+          json_paths:
+          - $..description
+{%- endif %}
+{{- unused_user_fields_rule() }}
+{%- endif %}
       - route: "GET /ex/jira/{cloudId}/rest/api/3/project/{projectKey}/version"
+{%- if remove_version_descriptions %}
+        actions:
+        - kind: nullify
+          json_paths:
+          - $..description
+{%- endif %}
       - route: "GET /ex/jira/{cloudId}/rest/api/3/field"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/status"
       - route: "GET /ex/jira/{cloudId}/rest/api/3/statuscategory"
@@ -128,6 +215,7 @@ sources:
 {%- if not include_pr_links %}
           - $..{{ development_field_id }}
 {%- endif %}
+{{- unused_user_fields_rule() }}
         - kind: presidio_anonymize
           json_paths:
           - $..summary
@@ -135,6 +223,7 @@ sources:
           json_paths:
           - $..*
           regex_pattern: *jira_secret_regex
+      # Issue history. Span keeps status and story points text; changelog_text_field_ids nulls the rest.
       - route: "GET /ex/jira/{cloudId}/rest/api/3/issue/{issueIdOrKey}/changelog"
         actions:
         - kind: nullify
@@ -143,6 +232,12 @@ sources:
           - $.values[*].items[?(@.field == "summary")].toString
           - $.values[*].items[?(@.field == "description")].fromString
           - $.values[*].items[?(@.field == "description")].toString
+{{- changelog_text_rule("$.values[*].items[*]") }}
+{{- unused_user_fields_rule() }}
+        - kind: redact_regex
+          json_paths:
+          - $..*
+          regex_pattern: *jira_secret_regex
       - route: "GET /ex/jira/{cloudId}/rest/api/3/issuetype"
       # Link titles and URLs are free text, so scan them for secrets.
       - route: "GET /ex/jira/{cloudId}/rest/api/3/issue/{issueIdOrKey}/remotelink"

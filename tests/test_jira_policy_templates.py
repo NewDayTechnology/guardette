@@ -215,3 +215,155 @@ async def test_issue_routes_redact_secrets_in_unlisted_custom_fields(render_poli
         body = json.dumps(action_context.response.json_data)
         assert SECRET not in body and card not in body, rule.route
         assert '"key": "SA-1"' in body
+
+
+CONTENT_RULES = {
+    "changelog_text_field_ids": ["status", "customfield_10016"],
+    "remove_comments": True,
+    "remove_worklogs": True,
+    "remove_sprint_goals": True,
+    "remove_project_descriptions": True,
+    "remove_version_descriptions": True,
+    "remove_unused_user_fields": True,
+}
+
+
+def _user():
+    return {
+        "accountId": "a1",
+        "emailAddress": "jane@example.com",
+        "displayName": "Jane",
+        "active": True,
+        "avatarUrls": {"48x48": "https://example.com/a.png"},
+        "accountType": "atlassian",
+        "timeZone": "Europe/London",
+        "locale": "en_GB",
+    }
+
+
+def _changelog_items():
+    return [
+        {"field": "status", "fieldId": "status", "from": "1", "to": "3", "fromString": "To Do", "toString": "Done"},
+        {
+            "field": "Story Points",
+            "fieldId": "customfield_10016",
+            "from": None,
+            "to": None,
+            "fromString": "3",
+            "toString": "5",
+        },
+        {
+            "field": "Sprint",
+            "fieldId": "customfield_10004",
+            "from": "1",
+            "to": "2",
+            "fromString": "S1",
+            "toString": "S2",
+        },
+        {"field": "summary", "fieldId": "summary", "from": None, "to": None, "fromString": "old", "toString": "new"},
+        {"field": "Link", "from": None, "to": "SA-2", "fromString": None, "toString": "This issue relates to SA-2"},
+    ]
+
+
+def _assert_changelog_text_kept_only_for_allowed(items):
+    assert [(item["fromString"], item["toString"]) for item in items] == [
+        ("To Do", "Done"),
+        ("3", "5"),
+        (None, None),
+        (None, None),
+        (None, None),
+    ]
+    assert [(item["field"], item["from"], item["to"]) for item in items] == [
+        ("status", "1", "3"),
+        ("Story Points", None, None),
+        ("Sprint", "1", "2"),
+        ("summary", None, None),
+        ("Link", None, "SA-2"),
+    ]
+
+
+def _assert_user_trimmed(user):
+    assert user == {"accountId": "a1", "emailAddress": "jane@example.com", "displayName": "Jane", "active": True}
+
+
+async def _apply(policy, route_suffix, body, action_context):
+    (rule,) = [rule for source in policy.sources for rule in source.rules if rule.route.endswith(route_suffix)]
+    action_context.response.json_data = body
+    for action in rule.actions:
+        await action.response(action_context)
+    return action_context.response.json_data
+
+
+@pytest.mark.anyio
+async def test_jira_oauth2_content_rules(render_policy, action_context, monkeypatch):
+    monkeypatch.setattr(
+        "guardette.default_actions.presidio_anonymize.get_shared_client",
+        lambda _config: httpx.AsyncClient(transport=httpx.MockTransport(_presidio_no_entities)),
+    )
+    _, policy, _ = _render(render_policy, "jira_oauth2", include_extended_routes=True, **CONTENT_RULES)
+
+    changelog = await _apply(
+        policy,
+        "/issue/{issueIdOrKey}/changelog",
+        {"values": [{"author": _user(), "items": _changelog_items()}]},
+        action_context,
+    )
+    _assert_changelog_text_kept_only_for_allowed(changelog["values"][0]["items"])
+    _assert_user_trimmed(changelog["values"][0]["author"])
+
+    issue = await _apply(
+        policy,
+        "/issue/{issueIdOrKey}",
+        {
+            "key": "SA-1",
+            "fields": {
+                "summary": "ok",
+                "assignee": _user(),
+                "comment": {"comments": [{"body": "a comment"}]},
+                "worklog": {"worklogs": [{"comment": "a worklog"}]},
+            },
+            "changelog": {"histories": [{"items": _changelog_items()}]},
+        },
+        action_context,
+    )
+    assert issue["fields"]["comment"] is None and issue["fields"]["worklog"] is None
+    assert issue["fields"]["summary"] == "ok"
+    _assert_user_trimmed(issue["fields"]["assignee"])
+    _assert_changelog_text_kept_only_for_allowed(issue["changelog"]["histories"][0]["items"])
+
+    search = await _apply(
+        policy,
+        "/search/jql",
+        {
+            "issues": [
+                {"fields": {"comment": {"comments": []}}, "changelog": {"histories": [{"items": _changelog_items()}]}}
+            ]
+        },
+        action_context,
+    )
+    assert search["issues"][0]["fields"]["comment"] is None
+    _assert_changelog_text_kept_only_for_allowed(search["issues"][0]["changelog"]["histories"][0]["items"])
+
+    sprints = await _apply(
+        policy, "/board/{boardId}/sprint", {"values": [{"name": "S1", "goal": "ship"}]}, action_context
+    )
+    assert sprints == {"values": [{"name": "S1", "goal": None}]}
+
+    projects = await _apply(
+        policy, "/project/search", {"values": [{"name": "P", "description": "about", "lead": _user()}]}, action_context
+    )
+    assert projects["values"][0]["description"] is None
+    _assert_user_trimmed(projects["values"][0]["lead"])
+
+    versions = await _apply(
+        policy, "/project/{projectKey}/version", {"values": [{"name": "1.0", "description": "notes"}]}, action_context
+    )
+    assert versions == {"values": [{"name": "1.0", "description": None}]}
+
+    _assert_user_trimmed(await _apply(policy, "/myself", _user(), action_context))
+
+
+@pytest.mark.parametrize("field_ids", ["status", [], ["status", "bad id"]])
+def test_jira_oauth2_rejects_invalid_changelog_text_field_ids(render_policy, field_ids):
+    with pytest.raises(ValueError, match="changelog_text_field_ids"):
+        render_policy("jira_oauth2", jira_domain=JIRA_DOMAIN, changelog_text_field_ids=field_ids)

@@ -3,8 +3,10 @@ import json
 
 import httpx
 import pytest
+from starlette.requests import Request
 
 import guardette.default_actions  # noqa: F401  (registers actions used by the templates)
+from guardette.matching import Matcher
 from guardette.policy import Policy
 
 JIRA_DOMAIN = "example.atlassian.net"
@@ -367,3 +369,49 @@ async def test_jira_oauth2_content_rules(render_policy, action_context, monkeypa
 def test_jira_oauth2_rejects_invalid_changelog_text_field_ids(render_policy, field_ids):
     with pytest.raises(ValueError, match="changelog_text_field_ids"):
         render_policy("jira_oauth2", jira_domain=JIRA_DOMAIN, changelog_text_field_ids=field_ids)
+
+
+CLOUD_ID = "11111111-2222-3333-4444-555555555555"
+
+
+def _matches(policy, path):
+    request = Request({"type": "http", "method": "GET", "path": path, "headers": [], "query_string": b""})
+    return Matcher(policy).match(request, "api.atlassian.com") is not None
+
+
+@pytest.mark.anyio
+async def test_jira_oauth2_cloud_id_pins_routes_and_filters_sites(render_policy, action_context):
+    _, policy, routes = _render(render_policy, "jira_oauth2", include_extended_routes=True, cloud_id=CLOUD_ID)
+
+    assert not any("{cloudId}" in route for route in routes)
+    assert _matches(policy, f"/ex/jira/{CLOUD_ID}/rest/api/3/myself")
+    assert not _matches(policy, "/ex/jira/99999999-2222-3333-4444-555555555555/rest/api/3/myself")
+
+    sites = await _apply(
+        policy,
+        "/oauth/token/accessible-resources",
+        [
+            {
+                "id": CLOUD_ID,
+                "name": "ours",
+                "url": "https://ours.example",
+                "scopes": ["read:jira-work"],
+                "avatarUrl": "a",
+            },
+            {
+                "id": "99999999-2222-3333-4444-555555555555",
+                "name": "other",
+                "url": "https://other.example",
+                "scopes": [],
+            },
+            {"name": "no id", "url": "https://no-id.example"},
+        ],
+        action_context,
+    )
+    assert sites == [{"id": CLOUD_ID, "name": "ours", "url": "https://ours.example", "scopes": ["read:jira-work"]}]
+
+
+@pytest.mark.parametrize("cloud_id", ["not-a-cloud-id", CLOUD_ID[:-1], CLOUD_ID[:-1] + "z"])
+def test_jira_oauth2_rejects_invalid_cloud_id(render_policy, cloud_id):
+    with pytest.raises(ValueError, match="cloud_id"):
+        render_policy("jira_oauth2", jira_domain=JIRA_DOMAIN, cloud_id=cloud_id)

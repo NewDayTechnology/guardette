@@ -19,6 +19,13 @@
 {%- set remove_project_descriptions = config.remove_project_descriptions | default(false) %}
 {%- set remove_version_descriptions = config.remove_version_descriptions | default(false) %}
 {%- set remove_unused_user_fields = config.remove_unused_user_fields | default(false) %}
+{#- cloud_id: the Jira site's cloud ID. When set, every route matches only that site (any other cloudId gets a
+    404), and accessible-resources returns only that site, without avatarUrl. #}
+{%- set cloud_id = config.cloud_id | default("") | string %}
+{%- if cloud_id and not (cloud_id.split("-") | map("length") | list == [8, 4, 4, 4, 12] and cloud_id.replace("-", "").strip("0123456789abcdefABCDEF") == "") %}
+{{- raise_error("jira_oauth2: cloud_id must be a Jira cloud ID, for example 00000000-0000-0000-0000-000000000000") }}
+{%- endif %}
+{%- set site = cloud_id if cloud_id else "{cloudId}" %}
 {%- if changelog_text_field_ids is not none %}
 {%- if changelog_text_field_ids is string or changelog_text_field_ids is not iterable or changelog_text_field_ids | length == 0 %}
 {{- raise_error("jira_oauth2: changelog_text_field_ids must be a non-empty list of field IDs, for example [\"status\", \"customfield_10000\"]") }}
@@ -71,7 +78,7 @@ sources:
       # MVP: only the single-issue route is exposed by default. Set "include_extended_routes": true
       # in this source's policygen config to add the connection, search, board, metadata and history routes below.
       # Presidio redacts PII; redact_regex catches developer secrets Presidio does not.
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/issue/{issueIdOrKey}"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/issue/{issueIdOrKey}"
         actions:
         # versionedRepresentations repeats field values as {"1": value}, which the text actions skip.
         - kind: nullify
@@ -134,16 +141,28 @@ sources:
       # ASSUMPTION (unconfirmed): GET /rest/api/3/users/search is also left out, so the whole Jira user
       # directory is not sent. Span's reply said "users/search: we don't use it", which we read as Span never
       # calling the route. If that is wrong, Span's user refresh gets a 404. To fix it, add back:
-      #   - route: "GET /ex/jira/{cloudId}/rest/api/3/users/search"
+      #   - route: "GET /ex/jira/{{ site }}/rest/api/3/users/search"
       # Site discovery and granted-scope check when connecting.
       - route: "GET /oauth/token/accessible-resources"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/myself"
+{%- if cloud_id %}
+        actions:
+        - kind: keep_list_items
+          json_paths:
+          - $
+          match_key: id
+          allowed:
+          - "{{ cloud_id }}"
+        - kind: remove
+          json_paths:
+          - $[*].avatarUrl
+{%- endif %}
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/myself"
 {%- if remove_unused_user_fields %}
         actions:
 {{- unused_user_fields_rule() }}
 {%- endif %}
       # Issue search.
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/search/jql"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/search/jql"
         actions:
         - kind: nullify
           json_paths:
@@ -171,15 +190,15 @@ sources:
           json_paths:
           - $..*
           regex_pattern: *jira_secret_regex
-      - route: "GET /ex/jira/{cloudId}/rest/agile/1.0/board"
-      - route: "GET /ex/jira/{cloudId}/rest/agile/1.0/board/{boardId}/sprint"
+      - route: "GET /ex/jira/{{ site }}/rest/agile/1.0/board"
+      - route: "GET /ex/jira/{{ site }}/rest/agile/1.0/board/{boardId}/sprint"
 {%- if remove_sprint_goals %}
         actions:
         - kind: nullify
           json_paths:
           - $.values[*].goal
 {%- endif %}
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/project/search"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/project/search"
 {%- if remove_project_descriptions or remove_unused_user_fields %}
         actions:
 {%- if remove_project_descriptions %}
@@ -189,20 +208,20 @@ sources:
 {%- endif %}
 {{- unused_user_fields_rule() }}
 {%- endif %}
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/project/{projectKey}/version"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/project/{projectKey}/version"
 {%- if remove_version_descriptions %}
         actions:
         - kind: nullify
           json_paths:
           - $..description
 {%- endif %}
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/field"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/status"
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/statuscategory"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/field"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/status"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/statuscategory"
       # Fallback for issues returned without their project; requested with fields=project.
       # Numeric ids only. The issue/{issueIdOrKey} route above matches first; this rule keeps
       # Span's nullify list and uses the same Presidio and secret regex as the other routes.
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/issue/{issueId:int}"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/issue/{issueId:int}"
         actions:
         - kind: nullify
           json_paths:
@@ -224,7 +243,7 @@ sources:
           - $..*
           regex_pattern: *jira_secret_regex
       # Issue history. Span keeps status and story points text; changelog_text_field_ids nulls the rest.
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/issue/{issueIdOrKey}/changelog"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/issue/{issueIdOrKey}/changelog"
         actions:
         - kind: nullify
           json_paths:
@@ -238,9 +257,9 @@ sources:
           json_paths:
           - $..*
           regex_pattern: *jira_secret_regex
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/issuetype"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/issuetype"
       # Link titles and URLs are free text, so scan them for secrets.
-      - route: "GET /ex/jira/{cloudId}/rest/api/3/issue/{issueIdOrKey}/remotelink"
+      - route: "GET /ex/jira/{{ site }}/rest/api/3/issue/{issueIdOrKey}/remotelink"
         actions:
         - kind: redact_regex
           json_paths:

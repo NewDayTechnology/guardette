@@ -1,4 +1,5 @@
 import guardette.default_actions.filter_regex
+import guardette.default_actions.keep_list_items
 import guardette.default_actions.nullify
 import guardette.default_actions.nullify_unless
 import guardette.default_actions.presidio_anonymize

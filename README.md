@@ -65,23 +65,7 @@ Or using Docker Compose:
 docker compose up
 ```
 
-See `docker-compose.yml` for the deployed stack: Guardette with the Presidio Analyzer and Anonymizer. `docker compose up` also applies `compose.override.yml`, which builds the image locally, mounts `.guardette/policy.yml` and passes any other settings from `.env`.
-
-To publish a Linux AMD64 image to Azure Container Registry from a Mac or Linux,
-generate `.guardette/policy.yml` first, then run:
-
-```bash
-scripts/push_guardette_acr.sh <acr-name> [tag]
-```
-
-Pass the registry name without `.azurecr.io`. The script uses the active Azure CLI
-subscription and requires Docker Buildx plus `AcrPush` rights on the registry. It
-builds and smoke-tests the image locally, pushes `guardette:<tag>`, and verifies the
-remote AMD64 manifest. The tag defaults to `latest`; use a versioned tag to avoid
-replacing `latest`. The generated policy is baked into the image, so anyone who can
-pull the image can read it. Run `scripts/push_guardette_acr.sh --help` for details.
-This does not deploy to Azure Container Apps. There, set the target port to `8000`
-and configure `CLIENT_SECRET` as a runtime secret.
+See `docker-compose.yml` for a complete example with all configuration options.
 
 #### Option B: Local
 
@@ -131,6 +115,15 @@ Replace `<CLIENT_SECRET>` with the value of `CLIENT_SECRET`. This route needs th
 | `SERVICE_NAME` | No | `guardette` | Service name in observability events |
 | `SERVICE_VERSION` | No | Package version | Service version in observability events |
 | `ENVIRONMENT` | No | `unknown` | Deployment environment in observability events |
+| `PRESIDIO_ANALYZER_URL` | No | `http://localhost:5002` | Presidio Analyzer base URL. Used only by the `presidio_anonymize` action |
+| `PRESIDIO_ANONYMIZER_URL` | No | `http://localhost:5001` | Presidio Anonymizer base URL |
+| `PRESIDIO_LANGUAGE` | No | `en` | Language passed to the analyzer |
+| `PRESIDIO_SCORE_THRESHOLD` | No | `0.5` | Minimum analyzer score, between `0` and `1`, for an entity to be redacted |
+| `PRESIDIO_TIMEOUT_SECS` | No | `10` | Timeout for each Presidio request |
+| `PRESIDIO_FAIL_MODE` | No | `closed` | `closed` replaces text with `[REDACTED]` when Presidio fails; `open` returns it unredacted |
+| `PRESIDIO_PLACEHOLDER` | No | `token` | `token` replaces entities with `[REDACTED]`; `entity` uses Presidio's `<ENTITY_TYPE>` |
+| `PRESIDIO_IGNORE_ENTITIES` | No | `""` | Comma-separated entity types not to redact, for example `PERSON,URL` |
+| `PRESIDIO_MAX_CONCURRENCY` | No | `8` | Maximum concurrent Presidio requests per Guardette process |
 
 When enabled, request events include method, normalized route, status, duration, the `request_id` event field, and a small allowlist of safe headers. The same opaque ID is returned in the `X-Guardette-Request-Id` response header. Request/response bodies, query strings, authorization headers, cookies, tokens, API keys, and secrets are not logged. Metric events are emitted as structured JSON to `stdout`; native Cloudflare or OTLP metric export is a deployment concern.
 
@@ -158,6 +151,12 @@ openssl rand -base64 32 | tr -d '\n'
 ```
 
 Copy the generated value into `HMAC_KEY` when using `hmac-sha256`, or into `PSEUDONYMIZE_SALT` when using legacy `sha256`. Guardette treats the generated hex or Base64 text as the key directly; do not manually decode it. Keep the value out of source control and logs. When using AWS Secrets Manager, the environment variable contains the secret identifier and the stored secret value must meet the same requirement.
+
+### Presidio redaction
+
+The `presidio_anonymize` action sends free text to [Microsoft Presidio](https://microsoft.github.io/presidio/) and replaces the personal data it detects. It takes `json_paths` for plain strings and `adf_paths` for Atlassian Document Format values, whose text nodes are redacted in place. Guardette does not include Presidio: run the Analyzer and Anonymizer yourself, for example the `ghcr.io/data-privacy-stack/presidio-analyzer` and `ghcr.io/data-privacy-stack/presidio-anonymizer` images, both listening on port `3000`, and set `PRESIDIO_ANALYZER_URL` and `PRESIDIO_ANONYMIZER_URL`.
+
+Presidio is only called by policies that use `presidio_anonymize`. When they do, `GET /_guardette/ready` returns `503` while either service is unavailable; `GET /_guardette/health` does not check Presidio. With the default `PRESIDIO_FAIL_MODE=closed`, a Presidio failure never returns the original text.
 
 ## Deploying to AWS Lambda
 
@@ -295,6 +294,43 @@ source:
             - "$.items[*].description"
           regex_pattern: '\b(https:\/\/[^.]+\.greenhouse\.io\/[^\s]+|https://[^.]+\.ashbyhq\.com\/[^\s]+)\b'
           delimiter: " "
+```
+
+#### Jira OAuth 2.0 template options
+
+The `jira_oauth2` source supports these optional settings in its `config` block. With none set, it generates the standard routes and redaction. The template does not expose `board/{boardId}/issue` or `statuscategory/{id}`, and scans the search, issue, changelog and remote-link responses for secret patterns such as tokens, keys and card numbers.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `jira_domain` | Required | Site domain, used for the `dev-status` route |
+| `use_presidio` | `false` | Redact summaries, descriptions, comments, worklogs and changelog text with `presidio_anonymize`, instead of nulling descriptions. Needs Presidio (see above) |
+| `include_users_search` | `true` | Expose `users/search` |
+| `include_pr_links` | `true` | Set to `false` to drop the `dev-status` route and null the Development field on every issue route. Requires `development_field_id` |
+| `development_field_id` | | The site's Development custom field, for example `customfield_10000` |
+| `cloud_id` | | Allow only this Jira site: routes match this cloud ID only, and `accessible-resources` lists only this site |
+| `changelog_text_field_ids` | | Keep changelog `fromString` and `toString` only for these field IDs, for example `["status", "customfield_10016"]`. Every other item's text is nulled, including items without a `fieldId` |
+| `remove_comments`, `remove_worklogs` | `false` | Null issue comments or worklogs |
+| `remove_sprint_goals`, `remove_project_descriptions`, `remove_version_descriptions` | `false` | Null that free text |
+| `remove_unused_user_fields` | `false` | Remove `avatarUrls`, `accountType`, `timeZone` and `locale` from user objects |
+| `redact_keyword_patterns` | `[]` | Extra regex alternatives, such as organisation names, added to the secret-pattern scan |
+
+Example:
+
+```json
+{
+  "sources": [
+    {
+      "kind": "jira_oauth2",
+      "config": {
+        "jira_domain": "example.atlassian.net",
+        "use_presidio": true,
+        "cloud_id": "00000000-0000-0000-0000-000000000000",
+        "changelog_text_field_ids": ["status", "customfield_10016"],
+        "remove_comments": true
+      }
+    }
+  ]
+}
 ```
 
 ## Development Setup

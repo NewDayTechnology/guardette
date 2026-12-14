@@ -17,7 +17,7 @@ async def test_nullify_unless_nulls_unlisted_and_keyless_objects(action_context)
         "items": [
             {"field": "status", "fieldId": "status", "from": "1", "fromString": "To Do", "toString": "Done"},
             {"field": "summary", "fieldId": "summary", "from": None, "fromString": "old", "toString": "new"},
-            {"field": "Link", "toString": "relates to SA-2"},
+            {"field": "Link", "toString": "relates to PROJ-2"},
             "not an object",
         ]
     }

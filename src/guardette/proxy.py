@@ -203,7 +203,7 @@ class Guardette:
     @guardette_route()
     async def _meta_route(self, request: Request):
         await self._validate_client_secret(request)
-        # Off by default: the response contains the whole policy, which shows what is and is not redacted.
+        # The response contains the whole policy, which shows what is and is not redacted.
         if not self.config.GUARDETTE_META_ENABLED:
             raise MatchNotFoundException("Meta endpoint is disabled.")
 

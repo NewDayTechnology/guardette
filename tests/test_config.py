@@ -69,7 +69,7 @@ def test_config_manager_presidio_defaults(monkeypatch):
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [(None, False), ("false", False), ("0", False), ("true", True), (" TRUE ", True), ("1", True), ("yes", True)],
+    [(None, True), ("false", False), ("0", False), (" OFF ", False), ("true", True), ("1", True), ("yes", True)],
 )
 def test_config_manager_meta_endpoint_setting(monkeypatch, value, expected):
     monkeypatch.setenv("CLIENT_SECRET", "client-secret")

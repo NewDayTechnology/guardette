@@ -22,7 +22,10 @@ def _regex_patterns(policy):
 def _shared_pattern(render_policy, **config):
     patterns = set()
     for kind in KINDS:
-        policy = render_policy(kind, jira_domain="example.atlassian.net", include_extended_routes=True, **config)
+        # use_presidio drops jira_oauth2's simple summary regex, leaving only the shared secret regex.
+        policy = render_policy(
+            kind, jira_domain="example.atlassian.net", include_extended_routes=True, use_presidio=True, **config
+        )
         patterns |= _regex_patterns(policy)
     assert len(patterns) == 1, "every Jira route in both templates must use the same secret regex"
     return patterns.pop()

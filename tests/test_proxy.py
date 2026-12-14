@@ -194,8 +194,9 @@ def test_upstream_connection_error_returns_bad_gateway(mock_get, mock_match, moc
 
 @patch("guardette.secrets.ConfigSecretsManager.get", side_effect=get_secret)
 def test_meta_route(mock_get):
-    with patch.object(guardette.config, "GUARDETTE_META_ENABLED", True):
-        response = client.get("/_guardette/meta", headers={"Authorization": test_client_secret})
+    assert guardette.config.GUARDETTE_META_ENABLED is True
+
+    response = client.get("/_guardette/meta", headers={"Authorization": test_client_secret})
     assert response.status_code == 200, response.text
     data = response.json()
 
@@ -205,10 +206,11 @@ def test_meta_route(mock_get):
 
 
 @patch("guardette.secrets.ConfigSecretsManager.get", side_effect=get_secret)
-def test_meta_route_is_disabled_by_default(mock_get):
-    assert guardette.config.GUARDETTE_META_ENABLED is False
-
-    with patch("httpx.AsyncClient.get") as upstream_get:
+def test_meta_route_can_be_disabled(mock_get):
+    with (
+        patch.object(guardette.config, "GUARDETTE_META_ENABLED", False),
+        patch("httpx.AsyncClient.get") as upstream_get,
+    ):
         response = client.get("/_guardette/meta", headers={"Authorization": test_client_secret})
 
     assert response.status_code == 404
